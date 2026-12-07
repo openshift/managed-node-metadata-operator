@@ -118,19 +118,6 @@ var _ = ginkgo.Describe("managed-node-metadata-operator", ginkgo.Ordered, func()
 		return true
 	}
 
-	haveTaint := func(node corev1.Node, taintMap map[string]string) bool {
-		nodeTaints := node.Spec.Taints
-		if len(taintMap) == 0 {
-			return len(nodeTaints) == 0
-		}
-		for _, taint := range nodeTaints {
-			if taint.Key == taintMap["key"] {
-				return taint.Value == taintMap["value"] && string(taint.Effect) == taintMap["effect"]
-			}
-		}
-		return false
-	}
-
 	nodesTo := func(ctx context.Context, items map[string]string, have func(corev1.Node, map[string]string) bool) func(ctx context.Context) (bool, error) {
 		return func(ctx context.Context) (bool, error) {
 			lblSel := resources.WithLabelSelector(labels.FormatLabels(map[string]string{"machine.openshift.io/cluster-api-machineset": machineSetName}))
@@ -172,10 +159,14 @@ var _ = ginkgo.Describe("managed-node-metadata-operator", ginkgo.Ordered, func()
 		Expect(err).Should(BeNil(), "failed to build machinepool with taints")
 		_, err = ocmClusterClient.MachinePools().MachinePool(machinepoolName).Update().Body(machinepool).SendContext(ctx)
 		Expect(err).Should(BeNil(), "failed to update machinepool taints")
-		Expect(wait.For(nodesTo(ctx, taintMap, haveTaint), wait.WithTimeout(2*time.Minute))).Should(BeNil(), "waiting for taints to be synced failed")
+		// The probe only records what the poll below already reads, so that a
+		// terminal List or Get error cannot hide the mismatches seen before it.
+		probe := newTaintProbe(taintMap)
+		err = wait.For(probe.poll(nodesTo(ctx, taintMap, probe.observe(haveTaint))), wait.WithTimeout(2*time.Minute))
+		Expect(err).Should(BeNil(), "waiting for taints to be synced failed\n%s", probe)
 	},
-		ginkgo.Entry("added", map[string]string{"key": "osde2e", "value": "one", "effect": "NoSchedule"}),
-		ginkgo.Entry("updated", map[string]string{"key": "osde2e", "value": "two", "effect": "NoExecute"}),
+		ginkgo.Entry("added", map[string]string{"key": taintTestKey, "value": "one", "effect": "NoSchedule"}),
+		ginkgo.Entry("updated", map[string]string{"key": taintTestKey, "value": "two", "effect": "NoExecute"}),
 		ginkgo.Entry("deleted", map[string]string{}),
 	)
 
